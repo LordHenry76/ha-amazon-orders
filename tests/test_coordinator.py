@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
@@ -18,7 +19,11 @@ from custom_components.amazon_orders.api.exceptions import (
     AmazonCaptchaError,
     AmazonConnectionError,
 )
-from custom_components.amazon_orders.api.models import Order, Shipment
+from custom_components.amazon_orders.api.models import (
+    Order,
+    Shipment,
+    TrackingEvent,
+)
 from custom_components.amazon_orders.const import (
     CAPTCHA_BACKOFF,
     CONF_LOGIN_DATA,
@@ -29,7 +34,12 @@ from custom_components.amazon_orders.const import (
     EVENT_PACKAGE_UPDATE,
     MAX_NEW_TRACKING_PER_UPDATE,
 )
-from custom_components.amazon_orders.coordinator import Package, shipment_key
+from custom_components.amazon_orders.coordinator import (
+    Package,
+    event_date,
+    latest_delivered,
+    shipment_key,
+)
 
 from .conftest import (
     EMAIL,
@@ -548,3 +558,69 @@ def test_locker_picked_up_is_terminal() -> None:
 
     assert package.status == "picked_up"
     assert package.progress == 100
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("mercoledì 8 ottobre", date(2026, 10, 8)),
+        ("domenica 4 ottobre", date(2026, 10, 4)),
+        ("Wednesday 7 October", date(2026, 10, 7)),
+        # A date after today is from the year before.
+        ("lunedì 28 dicembre", date(2025, 12, 28)),
+        ("Oggi", date(2026, 10, 10)),
+        ("ieri", date(2026, 10, 9)),
+        ("Yesterday", date(2026, 10, 9)),
+        ("30 febbraio", None),
+        ("8 octobre", None),
+        (None, None),
+    ],
+)
+def test_event_date(text: str | None, expected: date | None) -> None:
+    assert event_date(text, date(2026, 10, 10)) == expected
+
+
+def _delivered_on(day: str, hour: str):
+    return replace(
+        make_tracking(expected=f"Consegnato {day}"),
+        events=(TrackingEvent(day, hour, "Consegnato", None),),
+    )
+
+
+async def test_last_delivered_is_the_latest_delivery(
+    hass: HomeAssistant, mock_amazon
+) -> None:
+    """An order placed earlier can arrive later: the delivery date decides."""
+    # Newest order first, as on the orders list.
+    mock_amazon.get_orders.return_value = [make_order(1), make_order(2), make_order(3)]
+    trackings = mock_amazon.trackings
+    trackings[tracking_url(1)] = _delivered_on("mercoledì 7 ottobre", "15:48")
+    trackings[tracking_url(2)] = _delivered_on("giovedì 8 ottobre", "10:05")
+    trackings[tracking_url(3)] = _delivered_on("giovedì 8 ottobre", "9:12")
+    with patch("custom_components.amazon_orders.coordinator.dt_util.now") as now:
+        now.return_value = datetime(2026, 10, 10, 18, 0)
+        coordinator = (await _setup(hass)).runtime_data
+
+    assert coordinator.data.last_delivered.order_id == "123-0000002-7654321"
+
+
+def test_latest_delivered_today_beats_a_date() -> None:
+    """A delivery dated "oggi" is newer than one with yesterday's date."""
+    yesterday = _delivered_on("venerdì 9 ottobre", "18:00")
+    today = _delivered_on("Oggi", "8:30")
+    packages = [
+        Package("a", "1", None, None, None, tracking_url(1), (), yesterday),
+        Package("b", "2", None, None, None, tracking_url(2), (), today),
+    ]
+    assert latest_delivered(packages, date(2026, 10, 10)).key == "b"
+
+
+def test_latest_delivered_without_dates() -> None:
+    """Without readable dates the order of the list is kept."""
+    undated = replace(make_tracking(), events=())
+    packages = [
+        Package("a", "1", None, None, None, tracking_url(1), (), undated),
+        Package("b", "2", None, None, None, tracking_url(2), (), undated),
+    ]
+    assert latest_delivered(packages, date(2026, 10, 10)).key == "a"
+    assert latest_delivered([], date(2026, 10, 10)) is None

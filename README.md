@@ -70,7 +70,7 @@ delivered yet, the one that has gone through the most steps.
 | Next package progress | How far the whole delivery has gone, in percent (0 when ordered, 100 when delivered). The attribute `step_progress` is Amazon's own figure: how much of the stretch to the next step has been covered. |
 | Next package delivery | Amazon's own message about the delivery, in the language of the website (e.g. "In arrivo domani"). |
 | Next package last event | The latest entry of the tracking history; date, time and place are attributes. |
-| Last delivered package | Amazon's message for the most recent delivery or Amazon Locker pickup (e.g. "Consegnato 4 ottobre"). |
+| Last delivered package | Amazon's message for the most recent delivery or Amazon Locker pickup, as the orders list dates it (e.g. "Consegnato 4 ottobre"). The most recent one is chosen by the date of its last tracking event, not by the order date. |
 
 The status sensor and the last delivered package carry the details as attributes: `order_id`,
 `order_placed`, `items`, `status`, `milestone`, `step`, `step_label`, `progress`, `step_progress`,
@@ -86,6 +86,8 @@ Limits:
 - Only the shipments Amazon offers a "Track package" page for are followed. Orders fulfilled by
   third-party sellers often have none, and are ignored.
 - Only the orders of the last three months are read.
+- The dates of the tracking history are understood in Italian and English. On other Amazon
+  websites the last delivered package is the one of the most recent order.
 - The state codes seen so far are `order_placed`, `in_transit`, `out_for_delivery`, `delivered`
   and, for packages collected from an Amazon Locker, `picked_up`; any other is shown as Amazon
   sends it.
