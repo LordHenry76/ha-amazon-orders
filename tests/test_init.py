@@ -13,7 +13,12 @@ from custom_components.amazon_orders.api.exceptions import (
     AmazonAuthError,
     AmazonConnectionError,
 )
-from custom_components.amazon_orders.const import CONF_LOGIN_DATA, CONF_SITE, DOMAIN
+from custom_components.amazon_orders.const import (
+    CONF_LOGIN_DATA,
+    CONF_SHOW_DESTINATION,
+    CONF_SITE,
+    DOMAIN,
+)
 
 from .conftest import (
     EMAIL,
@@ -32,6 +37,7 @@ SITE = "amazon.it"
 def _entry(hass: HomeAssistant) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
+        minor_version=2,
         title=EMAIL,
         unique_id=f"{SITE}_{USER_ID}",
         data={CONF_SITE: SITE, "email": EMAIL, CONF_LOGIN_DATA: LOGIN_DATA.as_dict()},
@@ -107,3 +113,63 @@ async def test_removing_the_entry_removes_the_device(
     assert hass.config_entries.async_entries(DOMAIN) == []
     # What was remembered about the delivered packages is deleted too.
     assert f"{DOMAIN}.{entry.entry_id}" not in hass_storage
+
+
+async def test_migrate_entry_from_0_1(hass: HomeAssistant, mock_amazon) -> None:
+    """An entry made by 0.1 keeps showing the address and drops the profile."""
+    old_login_data = {
+        **LOGIN_DATA.as_dict(),
+        "device_info": {"device_name": "Test's Home Assistant Amazon Orders"},
+        "customer_info": {"user_id": USER_ID, "name": "Test User"},
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=EMAIL,
+        unique_id=f"{SITE}_{USER_ID}",
+        data={CONF_SITE: SITE, "email": EMAIL, CONF_LOGIN_DATA: old_login_data},
+        options={"idle_interval": 600},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.minor_version == 2
+    assert entry.options == {"idle_interval": 600, CONF_SHOW_DESTINATION: True}
+    login_data = entry.data[CONF_LOGIN_DATA]
+    assert login_data["customer_info"] == {"user_id": USER_ID}
+    assert login_data["device_info"] == {}
+    assert login_data["refresh_token"] == LOGIN_DATA.refresh_token
+
+
+async def test_migrate_keeps_a_chosen_option(hass: HomeAssistant, mock_amazon) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=EMAIL,
+        unique_id=f"{SITE}_{USER_ID}",
+        data={CONF_SITE: SITE, "email": EMAIL, CONF_LOGIN_DATA: LOGIN_DATA.as_dict()},
+        options={CONF_SHOW_DESTINATION: False},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.options == {CONF_SHOW_DESTINATION: False}
+
+
+async def test_entry_from_a_newer_version_is_refused(
+    hass: HomeAssistant, mock_amazon
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        title=EMAIL,
+        unique_id=f"{SITE}_{USER_ID}",
+        data={CONF_SITE: SITE, "email": EMAIL, CONF_LOGIN_DATA: LOGIN_DATA.as_dict()},
+    )
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR

@@ -71,6 +71,7 @@ delivered yet, the one that has gone through the most steps.
 | Next package delivery | Amazon's own message about the delivery, in the language of the website (e.g. "In arrivo domani"). |
 | Next package last event | The latest entry of the tracking history; date, time and place are attributes. |
 | Last delivered package | Amazon's message for the most recent delivery or Amazon Locker pickup, as the orders list dates it (e.g. "Consegnato 4 ottobre"). The most recent one is chosen by the date of its last tracking event, not by the order date. |
+| Last read from Amazon (diagnostic) | When the orders were last read successfully. An automation can use it to warn if reading stops, for example because Amazon changed its pages. |
 
 The status sensor and the last delivered package carry the details as attributes: `order_id`,
 `order_placed`, `items`, `status`, `milestone`, `step`, `step_label`, `progress`, `step_progress`,
@@ -78,8 +79,13 @@ The status sensor and the last delivered package carry the details as attributes
 `last_event_time`, `last_event_location`, `tracking_url`, `recipient`, `delivery_city`,
 `delivery_address`.
 
-The address attributes come from your Amazon account and are personal data: they are left out of
-the event and of the diagnostics file.
+The address attributes (`recipient`, `delivery_city`, `delivery_address`) come from your Amazon
+account and are personal data: they are shown only if **Show recipient and address** is on in the
+options, and are always left out of the event and of the diagnostics file. Installations set up
+before 0.2.0 keep showing them, as they did; new ones do not.
+
+Order numbers, products, tracking links, tracking events and places, the list of packages and the
+address are shown on the dashboard but never written to Home Assistant's history database.
 
 Limits:
 
@@ -146,7 +152,8 @@ and find/replace them in the file before pasting.
 
 ## Options
 
-**Configure** on the integration card sets how often Amazon is checked, in seconds:
+**Configure** on the integration card sets the quiet hours, whether the recipient and the
+address are shown, and how often Amazon is checked, in seconds:
 
 - the idle interval (default 900) is used normally;
 - the active interval (default 120) is used while a package has reached its third step, out for
@@ -156,6 +163,13 @@ At each check the orders list is read once, plus one tracking page for each pack
 delivered yet. A delivered package is read once and then remembered, also across restarts.
 If Amazon answers with a CAPTCHA the integration waits one hour before trying again. Very short
 intervals may make Amazon block the requests.
+
+In the quiet hours (default 23:00–07:00, local time) Amazon is not checked, unless a package is
+already out for delivery or some tracking pages are still to be read. Setting the same start and
+end time turns them off.
+
+Of the profile Amazon sends at sign-in only the account id is stored: no names, no region, no
+device name.
 
 ## Removing the integration
 
@@ -204,6 +218,9 @@ Amazon endpoints (`tests/fake_amazon.py`).
 The sign-in flow is adapted from [aioamazondevices](https://github.com/chemelli74/aioamazondevices)
 by Simone Chemelli and contributors (Apache License 2.0), the library behind Home Assistant's
 Alexa Devices integration. See [NOTICE](NOTICE).
+
+Quiet hours, the privacy options and the delivery-date fixes come from the fork by
+[domoluigi](https://github.com/domoluigi/ha-amazon-orders).
 
 ## License
 
