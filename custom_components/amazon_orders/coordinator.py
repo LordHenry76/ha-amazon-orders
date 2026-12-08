@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -13,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import (
     Address,
@@ -145,6 +147,88 @@ def shipment_key(order: Order, shipment: Shipment) -> str:
     return f"{order.order_id}:{urlsplit(shipment.tracking_url or '').path}"
 
 
+# Month names in the dates of the tracking history ("mercoledì 8 ottobre").
+_MONTHS = {
+    name: number
+    for number, names in enumerate(
+        (
+            ("gennaio", "january"),
+            ("febbraio", "february"),
+            ("marzo", "march"),
+            ("aprile", "april"),
+            ("maggio", "may"),
+            ("giugno", "june"),
+            ("luglio", "july"),
+            ("agosto", "august"),
+            ("settembre", "september"),
+            ("ottobre", "october"),
+            ("novembre", "november"),
+            ("dicembre", "december"),
+        ),
+        start=1,
+    )
+    for name in names
+}
+# Words the history may use instead of a date, as days before today.
+_RELATIVE_DAYS = {"oggi": 0, "today": 0, "ieri": 1, "yesterday": 1}
+_DAY_MONTH = re.compile(r"(\d{1,2})\s+([^\W\d_]+)")
+_WORD = re.compile(r"[^\W\d_]+")
+_HOUR_MINUTE = re.compile(r"(\d{1,2})[:.](\d{2})")
+
+
+def event_date(text: str | None, today: date) -> date | None:
+    """Return the date of a tracking event, e.g. "mercoledì 8 ottobre".
+
+    The page gives no year: it is the latest one that does not put the date in
+    the future. "Oggi" and "ieri" count from today. None if the text has no
+    date in a language known here (Italian, English).
+    """
+    for word in _WORD.findall((text or "").lower()):
+        if word in _RELATIVE_DAYS:
+            return today - timedelta(days=_RELATIVE_DAYS[word])
+    match = _DAY_MONTH.search(text or "")
+    if match is None:
+        return None
+    month = _MONTHS.get(match.group(2).lower())
+    if month is None:
+        return None
+    for year in (today.year, today.year - 1):
+        try:
+            result = date(year, month, int(match.group(1)))
+        except ValueError:
+            continue
+        if result <= today:
+            return result
+    return None
+
+
+def _event_minutes(text: str | None) -> int:
+    match = _HOUR_MINUTE.search(text or "")
+    return int(match.group(1)) * 60 + int(match.group(2)) if match else -1
+
+
+def latest_delivered(packages: list[Package], today: date) -> Package | None:
+    """Return the package delivered most recently.
+
+    The orders list is sorted by order date, and a package ordered earlier can
+    arrive later: the date of the latest tracking event decides. Packages
+    without a readable date come after the dated ones, in the order of the list.
+    """
+    best: Package | None = None
+    best_key: tuple[date, int] | None = None
+    for package in packages:
+        event = package.last_event
+        day = event_date(event.date_text, today) if event else None
+        if day is None:
+            if best is None:
+                best = package
+            continue
+        key = (day, _event_minutes(event.time_text))
+        if best_key is None or key > best_key:
+            best, best_key = package, key
+    return best
+
+
 def _tracking_to_dict(tracking: Tracking) -> dict[str, Any]:
     return {
         "order_id": tracking.order_id,
@@ -272,7 +356,7 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[AmazonOrdersData]):
 
     async def _async_read_packages(self, orders: list[Order]) -> AmazonOrdersData:
         in_transit: list[Package] = []
-        last_delivered: Package | None = None
+        delivered: list[Package] = []
         still_in_transit: dict[str, Tracking] = {}
         seen: set[str] = set()
         pending = 0
@@ -328,8 +412,7 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[AmazonOrdersData]):
                     if key not in self._delivered:
                         self._delivered[key] = tracking
                         store_changed = True
-                    if last_delivered is None:
-                        last_delivered = package
+                    delivered.append(package)
                 else:
                     still_in_transit[key] = tracking
                     in_transit.append(package)
@@ -353,7 +436,7 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[AmazonOrdersData]):
 
         return AmazonOrdersData(
             in_transit=tuple(in_transit),
-            last_delivered=last_delivered,
+            last_delivered=latest_delivered(delivered, dt_util.now().date()),
             pending=pending,
         )
 
