@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -35,8 +35,10 @@ from custom_components.amazon_orders.const import (
     MAX_NEW_TRACKING_PER_UPDATE,
 )
 from custom_components.amazon_orders.coordinator import (
+    AmazonOrdersCoordinator,
     Package,
     event_date,
+    in_quiet_hours,
     latest_delivered,
     shipment_key,
 )
@@ -67,6 +69,7 @@ def on_its_way(steps: int = 2, expected: str = "In arrivo domani"):
 async def _setup(hass: HomeAssistant) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
+        minor_version=2,
         title=EMAIL,
         unique_id=f"{SITE}_{USER_ID}",
         data={CONF_SITE: SITE, "email": EMAIL, CONF_LOGIN_DATA: LOGIN_DATA.as_dict()},
@@ -624,3 +627,82 @@ def test_latest_delivered_without_dates() -> None:
     ]
     assert latest_delivered(packages, date(2026, 10, 10)).key == "a"
     assert latest_delivered([], date(2026, 10, 10)) is None
+
+
+@pytest.mark.parametrize(
+    ("now", "start", "end", "quiet"),
+    [
+        ("23:30", "23:00", "07:00", True),
+        ("03:00", "23:00", "07:00", True),
+        ("07:00", "23:00", "07:00", False),
+        ("12:00", "23:00", "07:00", False),
+        ("22:59", "23:00", "07:00", False),
+        ("13:30", "13:00", "15:00", True),
+        ("15:00", "13:00", "15:00", False),
+        ("03:00", "00:00", "00:00", False),
+    ],
+)
+def test_in_quiet_hours(now: str, start: str, end: str, quiet: bool) -> None:
+    assert (
+        in_quiet_hours(
+            time.fromisoformat(now), time.fromisoformat(start), time.fromisoformat(end)
+        )
+        is quiet
+    )
+
+
+@pytest.mark.quiet_hours
+async def test_quiet_hours_read_nothing(hass: HomeAssistant, mock_amazon) -> None:
+    mock_amazon.get_orders.return_value = [make_order(1)]
+    mock_amazon.trackings[tracking_url(1)] = on_its_way(steps=2)
+    with patch.object(AmazonOrdersCoordinator, "_is_quiet", return_value=True):
+        # The first update reads even in the quiet hours.
+        coordinator = (await _setup(hass)).runtime_data
+        assert mock_amazon.get_orders.call_count == 1
+        read_at = coordinator.data.read_at
+        assert read_at is not None
+
+        await coordinator.async_refresh()
+
+    assert mock_amazon.get_orders.call_count == 1
+    assert mock_amazon.get_tracking.call_count == 1
+    assert coordinator.data.read_at == read_at
+    assert len(coordinator.data.in_transit) == 1
+    assert coordinator.update_interval == IDLE
+
+
+@pytest.mark.quiet_hours
+async def test_quiet_hours_ignored_while_out_for_delivery(
+    hass: HomeAssistant, mock_amazon
+) -> None:
+    mock_amazon.get_orders.return_value = [make_order(1)]
+    mock_amazon.trackings[tracking_url(1)] = on_its_way(steps=3)
+    with patch.object(AmazonOrdersCoordinator, "_is_quiet", return_value=True):
+        coordinator = (await _setup(hass)).runtime_data
+        await coordinator.async_refresh()
+
+    assert mock_amazon.get_orders.call_count == 2
+    assert coordinator.update_interval == ACTIVE
+
+
+@pytest.mark.quiet_hours
+async def test_quiet_hours_still_read_pending_pages(
+    hass: HomeAssistant, mock_amazon
+) -> None:
+    """Tracking pages not read yet are read even in the quiet hours."""
+    count = MAX_NEW_TRACKING_PER_UPDATE + 1
+    mock_amazon.get_orders.return_value = [make_order(n) for n in range(count)]
+    for n in range(count):
+        mock_amazon.trackings[tracking_url(n)] = on_its_way(steps=2)
+    with patch.object(AmazonOrdersCoordinator, "_is_quiet", return_value=True):
+        coordinator = (await _setup(hass)).runtime_data
+        assert coordinator.data.pending == 1
+
+        await coordinator.async_refresh()
+        assert coordinator.data.pending == 0
+        assert mock_amazon.get_orders.call_count == 2
+
+        # Nothing left to read: the quiet hours apply again.
+        await coordinator.async_refresh()
+
+    assert mock_amazon.get_orders.call_count == 2

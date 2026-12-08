@@ -11,7 +11,13 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.storage import Store
 
 from .api import AmazonAuth, AmazonError, AmazonOrdersClient, LoginData
-from .const import CONF_LOGIN_DATA, CONF_SITE, DOMAIN, STORAGE_VERSION
+from .const import (
+    CONF_LOGIN_DATA,
+    CONF_SHOW_DESTINATION,
+    CONF_SITE,
+    DOMAIN,
+    STORAGE_VERSION,
+)
 from .coordinator import AmazonOrdersConfigEntry, AmazonOrdersCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,6 +73,27 @@ async def async_deregister_device(
         return False
     finally:
         session.detach()
+    return True
+
+
+async def async_migrate_entry(
+    hass: HomeAssistant, entry: AmazonOrdersConfigEntry
+) -> bool:
+    """Bring a config entry made by an older version up to date."""
+    if entry.version > 1:
+        # Made by a newer version of the integration: cannot be read here.
+        return False
+    if entry.minor_version < 2:
+        # Drop the sign-in profile but the account id. Entries made before the
+        # show_destination option keep showing recipient and address, as they
+        # did: automations may read them.
+        login_data = LoginData.from_dict(entry.data[CONF_LOGIN_DATA])
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_LOGIN_DATA: login_data.as_dict()},
+            options={CONF_SHOW_DESTINATION: True, **entry.options},
+            minor_version=2,
+        )
     return True
 
 
