@@ -77,6 +77,60 @@ async def test_login_captcha(fake_amazon: FakeAmazon, login_session) -> None:
         await _auth(login_session, fake_amazon).async_login(EMAIL, PASSWORD, OTP)
 
 
+@pytest.mark.parametrize(("asks_again", "signin_posts"), [(True, 1), (False, 0)])
+async def test_login_claim(
+    fake_amazon: FakeAmazon,
+    login_session,
+    asks_again: bool,
+    signin_posts: int,
+) -> None:
+    """Amazon may start at /ax/claim, and then ask for the password again."""
+    fake_amazon.claim_flow = True
+    fake_amazon.claim_asks_password_again = asks_again
+
+    data = await _auth(login_session, fake_amazon).async_login(EMAIL, PASSWORD, OTP)
+
+    assert data.refresh_token == REFRESH_TOKEN
+    assert fake_amazon.claim_posts == 1
+    assert fake_amazon.signin_posts == signin_posts
+
+
+async def test_login_claim_wrong_password(
+    fake_amazon: FakeAmazon, login_session
+) -> None:
+    fake_amazon.claim_flow = True
+
+    with pytest.raises(AmazonAuthError, match="Your password is incorrect"):
+        await _auth(login_session, fake_amazon).async_login(EMAIL, "wrong", OTP)
+
+    assert fake_amazon.signin_posts == 1
+    assert fake_amazon.register_body is None
+
+
+async def test_login_claim_refused_is_not_retried(
+    fake_amazon: FakeAmazon, login_session
+) -> None:
+    """A password Amazon has already refused is not sent a second time."""
+    fake_amazon.claim_flow = True
+    fake_amazon.claim_error = "Your password is incorrect"
+
+    with pytest.raises(AmazonAuthError, match="Your password is incorrect"):
+        await _auth(login_session, fake_amazon).async_login(EMAIL, "wrong", OTP)
+
+    assert fake_amazon.claim_posts == 1
+    assert fake_amazon.signin_posts == 0
+
+
+async def test_login_claim_captcha(fake_amazon: FakeAmazon, login_session) -> None:
+    fake_amazon.claim_flow = True
+    fake_amazon.captcha_on_login = True
+
+    with pytest.raises(AmazonCaptchaError):
+        await _auth(login_session, fake_amazon).async_login(EMAIL, PASSWORD, OTP)
+
+    assert fake_amazon.signin_posts == 0
+
+
 async def test_login_registration_refused(
     fake_amazon: FakeAmazon, login_session
 ) -> None:

@@ -27,6 +27,15 @@ _LOGIN_FORM = """
   {extra}
 </form>
 """
+# The sign-in that starts at /ax/claim: a first form, then one asking the password
+# again, which goes to /ap/signin like the form above.
+_CLAIM_FORM = """
+<form name="signIn" method="post" action="/ax/claim">
+  <input type="hidden" name="appActionToken" value="claim-token">
+  <input type="email" name="email">
+  <input type="password" name="password">
+</form>
+"""
 _OTP_FORM = """
 <form id="auth-mfa-form" method="post" action="/ap/signin">
   <input type="hidden" name="appActionToken" value="token-2">
@@ -57,6 +66,11 @@ class FakeAmazon:
     def __init__(self) -> None:
         self.captcha_on_login = False
         self.require_otp = True
+        self.claim_flow = False
+        self.claim_asks_password_again = True
+        self.claim_error: str | None = None
+        self.claim_posts = 0
+        self.signin_posts = 0
         self.register_status = 200
         self.token_status = 200
         self.deregister_status = 200
@@ -78,6 +92,8 @@ class FakeAmazon:
             [
                 web.get("/ap/signin", self._signin_page),
                 web.post("/ap/signin", self._signin_post),
+                web.get("/ax/claim", self._claim_page),
+                web.post("/ax/claim", self._claim_post),
                 web.get("/ap/mfa", self._mfa_page),
                 web.get("/ap/maplanding", self._landing),
                 web.post("/auth/register", self._register),
@@ -101,6 +117,25 @@ class FakeAmazon:
         self.frc_cookie = request.cookies.get("frc")
         if request.cookies.get("amzn-app-id") is None:
             return _page("missing app cookies", status=400)
+        if self.claim_flow:
+            raise web.HTTPFound("/ax/claim")
+        return _page(_LOGIN_FORM.format(extra=""))
+
+    async def _claim_page(self, request: web.Request) -> web.Response:
+        return _page(_CLAIM_FORM)
+
+    async def _claim_post(self, request: web.Request) -> web.StreamResponse:
+        self.claim_posts += 1
+        form = await request.post()
+        if form.get("appActionToken") != "claim-token" or form.get("email") != EMAIL:
+            return _page("bad claim form", status=400)
+        if self.captcha_on_login:
+            return _page(_LOGIN_FORM.format(extra='<img id="auth-captcha-image">'))
+        if self.claim_error is not None:
+            error = _ERROR_BOX.format(message=self.claim_error)
+            return _page(_LOGIN_FORM.format(extra=error))
+        if not self.claim_asks_password_again:
+            raise web.HTTPFound("/ap/mfa")
         return _page(_LOGIN_FORM.format(extra=""))
 
     async def _signin_post(self, request: web.Request) -> web.StreamResponse:
@@ -113,6 +148,7 @@ class FakeAmazon:
                 f"/ap/maplanding?openid.oa2.authorization_code={AUTH_CODE}"
             )
 
+        self.signin_posts += 1
         if self.captcha_on_login:
             return _page(_LOGIN_FORM.format(extra='<img id="auth-captcha-image">'))
         if (
