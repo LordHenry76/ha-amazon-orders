@@ -48,6 +48,7 @@ USER_AGENT = (
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
 _OTP_INPUT_ID = "auth-mfa-otpcode"
+_CLAIM_PATH = "/ax/claim"
 _ERROR_BOX_IDS = ("auth-error-message-box", "auth-warning-message-box")
 _CAPTCHA_MARKERS = ("auth-captcha-image", "cvf-aamation-challenge-form")
 _AUTH_CODE_PARAM = "openid.oa2.authorization_code"
@@ -124,8 +125,8 @@ def _signin_form(page: BeautifulSoup, page_url: str) -> tuple[str, str, dict[str
     return method.upper(), urljoin(page_url, action), fields
 
 
-def _login_failure(page: BeautifulSoup) -> AmazonAuthError | AmazonCaptchaError:
-    """Explain why a sign-in page is not the one that was expected."""
+def _refusal(page: BeautifulSoup) -> AmazonAuthError | AmazonCaptchaError | None:
+    """Return the CAPTCHA or the error a sign-in page shows, if any."""
     html = str(page)
     if any(marker in html for marker in _CAPTCHA_MARKERS):
         return AmazonCaptchaError("Amazon asked for a CAPTCHA during sign-in")
@@ -135,7 +136,28 @@ def _login_failure(page: BeautifulSoup) -> AmazonAuthError | AmazonCaptchaError:
             message = " ".join(box.get_text(" ").split())
             if message:
                 return AmazonAuthError(message)
-    return AmazonAuthError("Amazon showed an unexpected page during sign-in")
+    return None
+
+
+def _login_failure(page: BeautifulSoup) -> AmazonAuthError | AmazonCaptchaError:
+    """Explain why a sign-in page is not the one that was expected."""
+    return _refusal(page) or AmazonAuthError(
+        "Amazon showed an unexpected page during sign-in"
+    )
+
+
+def _asks_password_again(posted_url: str, page: BeautifulSoup) -> bool:
+    """Tell if Amazon wants the password once more after the claim form.
+
+    Never when the page shows an error: sending a refused password again would
+    count as a second failed attempt on the account.
+    """
+    return (
+        urlsplit(posted_url).path == _CLAIM_PATH
+        and page.find("input", id=_OTP_INPUT_ID) is None
+        and page.find("input", {"type": "password"}) is not None
+        and _refusal(page) is None
+    )
 
 
 class AmazonAuth:
@@ -204,6 +226,12 @@ class AmazonAuth:
         page, url = await self._signin_request(method, target, data=fields)
 
         code = _auth_code(url)
+        if code is None and _asks_password_again(target, page):
+            method, target, fields = _signin_form(page, url)
+            fields["email"] = email
+            fields["password"] = password
+            page, url = await self._signin_request(method, target, data=fields)
+            code = _auth_code(url)
         if code is None:
             if page.find("input", id=_OTP_INPUT_ID) is None:
                 raise _login_failure(page)
